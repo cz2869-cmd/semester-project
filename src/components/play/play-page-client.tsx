@@ -8,20 +8,37 @@ import {
   type ReactNode,
 } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Bot, Heart, Loader2, Sparkles, Timer, Users } from "lucide-react";
+import {
+  Bot,
+  Dices,
+  Heart,
+  Loader2,
+  Sparkles,
+  Timer,
+  Users,
+} from "lucide-react";
 
 import { judgeMemePickAction } from "@/app/actions/game/judge-meme-pick-action";
 import { rateMemeRoastAction } from "@/app/actions/game/rate-meme-roast-action";
 import { fetchCommonUseImagesAction } from "@/app/actions/images";
+import { fetchCrackdMemesAction } from "@/app/actions/play/fetch-crackd-memes-action";
 import { fetchPlayImageAction } from "@/app/actions/play/fetch-play-image-action";
+import { saveImageContextAction } from "@/app/actions/play/save-image-context-action";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
+import { BOT_PLAYERS, botFinishDelaysMs } from "@/lib/play/bots";
 import {
-  BOT_PLAYERS,
-  botFinishDelaysMs,
-  generateBotCaptions,
-} from "@/lib/play/bots";
+  generateBotCaptionsFromContexts,
+  generateBotContexts,
+  generateCaptionFromContext,
+} from "@/lib/play/context-captions";
+import {
+  CAH_HAND_SIZE,
+  generateCrackdPrompt,
+  judgeCrackdMemeFit,
+  type CrackdMemeCard,
+} from "@/lib/play/crackd-against-humanity";
 import type { PlayPlayer, PlayRoundImage } from "@/lib/play/types";
 import {
   judgeCaption,
@@ -43,12 +60,15 @@ const REVEAL_MS = REVEAL_SECONDS * 1000;
 const HUMAN_ID = "you";
 const MEMES_PER_ROUND = 24;
 
-type RoundKind = "caption" | "pick";
+type RoundKind = "caption" | "pick" | "cah";
+/** Lobby mode: mixed Vs Bots, or Crackd Against Humanity. */
+type GameMode = "mixed" | "cah";
 type PlayPhase =
   | "lobby"
   | "loading"
   | "caption"
   | "pick"
+  | "cah"
   | "reveal"
   | "results";
 
@@ -57,8 +77,10 @@ type Meme = { id: string; url: string };
 type Submission = {
   playerId: string;
   caption: string;
+  context?: string;
   imageUrl: string;
   imageId: string | null;
+  captionId?: string;
   score: number;
   judgment: MemeJudgment | null;
   hearted: boolean;
@@ -69,12 +91,16 @@ type Props = { displayName: string };
 export function PlayPageClient({ displayName }: Props) {
   const { toast } = useToast();
   const [phase, setPhase] = useState<PlayPhase>("lobby");
+  const [gameMode, setGameMode] = useState<GameMode>("mixed");
   const [roundKind, setRoundKind] = useState<RoundKind>("caption");
   const [image, setImage] = useState<PlayRoundImage | null>(null);
   const [prompt, setPrompt] = useState("");
   const [pickMemes, setPickMemes] = useState<Meme[]>([]);
   const [selectedMeme, setSelectedMeme] = useState<Meme | null>(null);
-  const [captionDraft, setCaptionDraft] = useState("");
+  const [cahHand, setCahHand] = useState<CrackdMemeCard[]>([]);
+  const [selectedCahMeme, setSelectedCahMeme] =
+    useState<CrackdMemeCard | null>(null);
+  const [contextDraft, setContextDraft] = useState("");
   const [timeLeftMs, setTimeLeftMs] = useState(ROUND_MS);
   const [botsReady, setBotsReady] = useState<Record<string, boolean>>({});
   const [submissions, setSubmissions] = useState<Submission[]>([]);
@@ -90,21 +116,28 @@ export function PlayPageClient({ displayName }: Props) {
   const [ratingBusy, setRatingBusy] = useState(false);
   const [revealTimeLeftMs, setRevealTimeLeftMs] = useState(REVEAL_MS);
 
-  const captionDraftRef = useRef("");
+  const contextDraftRef = useRef("");
   const selectedMemeRef = useRef<Meme | null>(null);
+  const selectedCahMemeRef = useRef<CrackdMemeCard | null>(null);
   const humanLockedRef = useRef(false);
+  const botContextsRef = useRef<string[]>([]);
   const botCaptionsRef = useRef<string[]>([]);
   const botPicksRef = useRef<Meme[]>([]);
+  const botCahPicksRef = useRef<CrackdMemeCard[]>([]);
   const roundStartedAt = useRef<number | null>(null);
   const revealAdvanceRef = useRef<(force?: boolean) => void>(() => {});
 
   useEffect(() => {
-    captionDraftRef.current = captionDraft;
-  }, [captionDraft]);
+    contextDraftRef.current = contextDraft;
+  }, [contextDraft]);
 
   useEffect(() => {
     selectedMemeRef.current = selectedMeme;
   }, [selectedMeme]);
+
+  useEffect(() => {
+    selectedCahMemeRef.current = selectedCahMeme;
+  }, [selectedCahMeme]);
 
   const humanPlayer: PlayPlayer = useMemo(
     () => ({
@@ -127,7 +160,7 @@ export function PlayPageClient({ displayName }: Props) {
   );
 
   useEffect(() => {
-    if (phase !== "caption" && phase !== "pick") return;
+    if (phase !== "caption" && phase !== "pick" && phase !== "cah") return;
 
     roundStartedAt.current = Date.now();
     humanLockedRef.current = false;
@@ -158,7 +191,7 @@ export function PlayPageClient({ displayName }: Props) {
       window.clearTimeout(endTimer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, image?.id, prompt]);
+  }, [phase, image?.id, prompt, cahHand.map((card) => card.captionId).join("|")]);
 
   useEffect(() => {
     if (phase !== "reveal") return;
@@ -173,6 +206,8 @@ export function PlayPageClient({ displayName }: Props) {
       let judgment: MemeJudgment;
       if (roundKind === "caption") {
         judgment = judgeCaption(current.caption);
+      } else if (roundKind === "cah") {
+        judgment = judgeCrackdMemeFit(prompt, current.caption);
       } else if (current.imageId) {
         judgment = await judgeMemePickAction(current.imageId, prompt);
       } else {
@@ -208,10 +243,11 @@ export function PlayPageClient({ displayName }: Props) {
     };
   }, [phase, revealIndex, revealOrder, roundKind, prompt]);
 
-  async function startBotMatch() {
-    setPhase("loading");
-    setCaptionDraft("");
+  function resetMatchState() {
+    setContextDraft("");
     setSelectedMeme(null);
+    setSelectedCahMeme(null);
+    setCahHand([]);
     setSubmissions([]);
     setRevealOrder([]);
     setRevealIndex(0);
@@ -221,6 +257,29 @@ export function PlayPageClient({ displayName }: Props) {
     setImage(null);
     setPrompt("");
     setPickMemes([]);
+    botCahPicksRef.current = [];
+  }
+
+  async function beginPickRound(nextPrompt: string) {
+    const memes = await loadRoundMemes();
+    if (memes.length < 5) {
+      throw new Error(
+        "Not enough memes in the library yet. Restore course images."
+      );
+    }
+    botPicksRef.current = BOT_PLAYERS.map(
+      (_, index) => memes[(index * 3 + 1) % memes.length]
+    );
+    setRoundKind("pick");
+    setPrompt(nextPrompt);
+    setPickMemes(memes);
+    setPhase("pick");
+  }
+
+  async function startBotMatch() {
+    setGameMode("mixed");
+    setPhase("loading");
+    resetMatchState();
 
     const kind: RoundKind = Math.random() < 0.5 ? "caption" : "pick";
     setRoundKind(kind);
@@ -228,23 +287,13 @@ export function PlayPageClient({ displayName }: Props) {
     try {
       if (kind === "caption") {
         const nextImage = await fetchPlayImageAction();
-        botCaptionsRef.current = generateBotCaptions(BOT_PLAYERS.length);
+        const botContexts = generateBotContexts(BOT_PLAYERS.length);
+        botContextsRef.current = botContexts;
+        botCaptionsRef.current = generateBotCaptionsFromContexts(botContexts);
         setImage(nextImage);
         setPhase("caption");
       } else {
-        const nextPrompt = generateMemePrompt();
-        const memes = await loadRoundMemes();
-        if (memes.length < 5) {
-          throw new Error(
-            "Not enough memes in the library yet. Restore course images."
-          );
-        }
-        botPicksRef.current = BOT_PLAYERS.map(
-          (_, index) => memes[(index * 3 + 1) % memes.length]
-        );
-        setPrompt(nextPrompt);
-        setPickMemes(memes);
-        setPhase("pick");
+        await beginPickRound(generateMemePrompt());
       }
     } catch (error) {
       console.error(error);
@@ -258,6 +307,46 @@ export function PlayPageClient({ displayName }: Props) {
     }
   }
 
+  async function startCrackdAgainstHumanity() {
+    setGameMode("cah");
+    setPhase("loading");
+    const previousPrompt = prompt;
+    resetMatchState();
+
+    try {
+      const hand = await fetchCrackdMemesAction(CAH_HAND_SIZE);
+      if (hand.length < 5) {
+        throw new Error(
+          "Not enough Crackd memes yet. Check past month / past year Top-100."
+        );
+      }
+      botCahPicksRef.current = BOT_PLAYERS.map(
+        (_, index) => hand[(index * 2 + 1) % hand.length]
+      );
+      setRoundKind("cah");
+      setPrompt(generateCrackdPrompt(previousPrompt || undefined));
+      setCahHand(hand);
+      setPhase("cah");
+    } catch (error) {
+      console.error(error);
+      toast({
+        title: "Couldn’t start the round",
+        description:
+          error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
+      setPhase("lobby");
+    }
+  }
+
+  function playAgain() {
+    if (gameMode === "cah") {
+      void startCrackdAgainstHumanity();
+      return;
+    }
+    void startBotMatch();
+  }
+
   async function finishRound() {
     if (humanLockedRef.current) return;
     humanLockedRef.current = true;
@@ -265,31 +354,84 @@ export function PlayPageClient({ displayName }: Props) {
     let built: Submission[] = [];
 
     if (roundKind === "caption" && image) {
-      const humanCaption = captionDraftRef.current.trim();
+      const humanContext = contextDraftRef.current.trim();
+      const imageId = image.id.startsWith("fallback") ? null : image.id;
+
+      setPhase("loading");
+
+      if (imageId && humanContext) {
+        const saved = await saveImageContextAction(imageId, humanContext);
+        if (!saved.ok) {
+          console.warn("Could not persist school context:", saved.message);
+        }
+      }
+
+      const humanCaption = generateCaptionFromContext(humanContext);
+
       const humanJudgment = judgeCaption(humanCaption);
       built = [
         {
           playerId: HUMAN_ID,
           caption: humanCaption || "(blank stare)",
+          context: humanContext || undefined,
           imageUrl: image.url,
-          imageId: image.id.startsWith("fallback") ? null : image.id,
+          imageId,
           score: scoreFromVerdict(humanJudgment.verdict, humanCaption),
           judgment: humanJudgment,
           hearted: false,
         },
         ...BOT_PLAYERS.map((bot, index) => {
-          const caption = botCaptionsRef.current[index] ?? "…";
+          const context = botContextsRef.current[index] ?? "";
+          const caption =
+            botCaptionsRef.current[index] ??
+            generateCaptionFromContext(context);
           const judgment = judgeCaption(caption);
           return {
             playerId: bot.id,
             caption,
+            context,
             imageUrl: image.url,
-            imageId: image.id.startsWith("fallback") ? null : image.id,
+            imageId,
             score: scoreFromVerdict(judgment.verdict, `${bot.id}|${caption}`),
             judgment,
             hearted: false,
           };
         }),
+      ];
+    } else if (roundKind === "cah") {
+      const humanPick = selectedCahMemeRef.current;
+      const toSubmission = (
+        playerId: string,
+        pick: CrackdMemeCard | null | undefined
+      ): Submission => {
+        const caption = pick?.content?.trim() || "(blank stare)";
+        const judgment = pick
+          ? judgeCrackdMemeFit(prompt, caption)
+          : {
+              verdict: "miss" as const,
+              comment: "No white card played. the judge is unimpressed!!",
+            };
+        return {
+          playerId,
+          caption,
+          context: prompt,
+          imageUrl: pick?.imageUrl ?? "",
+          imageId: pick?.imageId ?? null,
+          captionId: pick?.captionId,
+          score: scoreFromVerdict(
+            judgment.verdict,
+            `${playerId}|${pick?.captionId ?? "none"}`
+          ),
+          judgment,
+          hearted: false,
+        };
+      };
+
+      built = [
+        toSubmission(HUMAN_ID, humanPick),
+        ...BOT_PLAYERS.map((bot, index) =>
+          toSubmission(bot.id, botCahPicksRef.current[index])
+        ),
       ];
     } else {
       const humanPick = selectedMemeRef.current;
@@ -361,7 +503,10 @@ export function PlayPageClient({ displayName }: Props) {
         const result = await rateMemeRoastAction({
           clientRatingId: ratingId,
           imageId: current.imageId,
-          prompt: roundKind === "pick" ? prompt : current.caption,
+          prompt:
+            roundKind === "pick" || roundKind === "cah"
+              ? prompt
+              : current.caption,
           reaction,
         });
         if (result.ok) setRoastCounts(result.counts);
@@ -460,7 +605,8 @@ export function PlayPageClient({ displayName }: Props) {
                 Choose a game mode
               </h1>
               <p className="text-muted-foreground max-w-md mx-auto">
-                Caption a meme or match a prompt to a photo — rounds mix both.
+                Mix caption battles, image matches, or play Crackd Against
+                Humanity with real Top-100 memes.
               </p>
             </header>
 
@@ -475,12 +621,24 @@ export function PlayPageClient({ displayName }: Props) {
               <ModeCard
                 title="Vs Bots"
                 description={
-                  "Face 4 bots. Half the time you write a caption; " +
-                  "half the time you pick the matching meme."
+                  "Face 4 bots. Half the time you set a scene " +
+                  "(campus, relationships, friendships, vibes) and AI captions it; " +
+                  "half the time you pick a blank image for a prompt."
                 }
                 icon={<Bot className="w-7 h-7" />}
                 onClick={startBotMatch}
                 cta="Start match"
+              />
+              <ModeCard
+                title="Crackd Against Humanity"
+                description={
+                  "Black card prompt like “How you feel after a final:” — then play " +
+                  "a white card from real Crackd memes (image + caption from past " +
+                  "month / past year). Face 4 bots."
+                }
+                icon={<Dices className="w-7 h-7" />}
+                onClick={startCrackdAgainstHumanity}
+                cta="Deal a prompt"
               />
             </div>
           </motion.section>
@@ -495,15 +653,19 @@ export function PlayPageClient({ displayName }: Props) {
             className="flex flex-col items-center justify-center gap-4 py-24"
           >
             <Loader2 className="w-10 h-10 animate-spin text-primary" />
-            <p className="text-muted-foreground">Dealing a fresh round…</p>
+            <p className="text-muted-foreground">
+              {humanLockedRef.current && roundKind === "caption"
+                ? "Turning your context into a caption…"
+                : "Dealing a fresh round…"}
+            </p>
           </motion.section>
         )}
 
         {phase === "caption" && image && (
-          <CaptionRound
+          <ContextRound
             imageUrl={image.url}
-            captionDraft={captionDraft}
-            setCaptionDraft={setCaptionDraft}
+            contextDraft={contextDraft}
+            setContextDraft={setContextDraft}
             secondsLeft={secondsLeft}
             timerUrgent={timerUrgent}
             botsReady={botsReady}
@@ -517,6 +679,19 @@ export function PlayPageClient({ displayName }: Props) {
             memes={pickMemes}
             selected={selectedMeme}
             onSelect={setSelectedMeme}
+            secondsLeft={secondsLeft}
+            timerUrgent={timerUrgent}
+            botsReady={botsReady}
+            onLock={() => void finishRound()}
+          />
+        )}
+
+        {phase === "cah" && (
+          <CahRound
+            prompt={prompt}
+            hand={cahHand}
+            selected={selectedCahMeme}
+            onSelect={setSelectedCahMeme}
             secondsLeft={secondsLeft}
             timerUrgent={timerUrgent}
             botsReady={botsReady}
@@ -542,8 +717,10 @@ export function PlayPageClient({ displayName }: Props) {
               <span className="flex items-center gap-3">
                 <span>
                   {roundKind === "caption"
-                    ? "Caption battle"
-                    : "Prompt match"}
+                    ? "Context → caption"
+                    : roundKind === "cah"
+                      ? "Crackd Against Humanity"
+                      : "Prompt match"}
                 </span>
                 <span
                   className={cn(
@@ -561,9 +738,19 @@ export function PlayPageClient({ displayName }: Props) {
             <MemeCard
               imageUrl={currentReveal.imageUrl}
               caption={
+                roundKind === "pick" ? prompt : currentReveal.caption
+              }
+              context={
                 roundKind === "caption"
-                  ? currentReveal.caption
-                  : prompt
+                  ? currentReveal.context
+                  : undefined
+              }
+              promptLabel={
+                roundKind === "cah"
+                  ? prompt
+                  : roundKind === "pick"
+                    ? "Prompt"
+                    : undefined
               }
               player={currentPlayer}
               highlight={currentPlayer.id === HUMAN_ID}
@@ -686,7 +873,9 @@ export function PlayPageClient({ displayName }: Props) {
                 Ranked by the AI judge
                 {roundKind === "caption"
                   ? " on captions"
-                  : " on prompt matches"}
+                  : roundKind === "cah"
+                    ? " on white-card meme fits"
+                    : " on prompt matches"}
                 .
               </p>
             </header>
@@ -735,7 +924,7 @@ export function PlayPageClient({ displayName }: Props) {
                             </span>
                           </span>
                         </div>
-                        {roundKind === "caption" ? (
+                        {roundKind === "caption" || roundKind === "cah" ? (
                           <p className="text-sm text-muted-foreground">
                             {submission.caption}
                           </p>
@@ -753,7 +942,11 @@ export function PlayPageClient({ displayName }: Props) {
             </ul>
 
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
-              <Button onClick={startBotMatch}>Play again vs bots</Button>
+              <Button onClick={playAgain}>
+                {gameMode === "cah"
+                  ? "Play Crackd Against Humanity again"
+                  : "Play again vs bots"}
+              </Button>
               <Button variant="outline" onClick={() => setPhase("lobby")}>
                 Back to modes
               </Button>
@@ -765,18 +958,18 @@ export function PlayPageClient({ displayName }: Props) {
   );
 }
 
-function CaptionRound({
+function ContextRound({
   imageUrl,
-  captionDraft,
-  setCaptionDraft,
+  contextDraft,
+  setContextDraft,
   secondsLeft,
   timerUrgent,
   botsReady,
   onLock,
 }: {
   imageUrl: string;
-  captionDraft: string;
-  setCaptionDraft: (value: string) => void;
+  contextDraft: string;
+  setContextDraft: (value: string) => void;
   secondsLeft: number;
   timerUrgent: boolean;
   botsReady: Record<string, boolean>;
@@ -791,7 +984,7 @@ function CaptionRound({
       className="flex flex-col gap-6"
     >
       <RoundHeader
-        label="Write a caption"
+        label="Set the scene"
         secondsLeft={secondsLeft}
         timerUrgent={timerUrgent}
       />
@@ -807,26 +1000,30 @@ function CaptionRound({
           className="max-w-full max-h-full object-contain"
         />
       </div>
-      <BotStatusRow botsReady={botsReady} />
+      <BotStatusRow botsReady={botsReady} activityLabel="Setting the scene" />
       <div className="space-y-3">
-        <label className="text-sm font-medium" htmlFor="play-caption">
-          Your caption
+        <label className="text-sm font-medium" htmlFor="play-context">
+          Scene context
         </label>
+        <p className="text-sm text-muted-foreground">
+          Campus, relationships, friendships, mental health — whatever fits.
+          We remix it into a meme punchline and save it with the image.
+        </p>
         <Textarea
-          id="play-caption"
-          value={captionDraft}
-          onChange={(e) => setCaptionDraft(e.target.value)}
-          placeholder="Make it funny. You’ve got 30 seconds…"
+          id="play-context"
+          value={contextDraft}
+          onChange={(e) => setContextDraft(e.target.value)}
+          placeholder="e.g. Seeing your ex at the dining hall"
           maxLength={180}
           className="min-h-[110px] text-base"
           autoFocus
         />
         <div className="flex items-center justify-between gap-3">
           <span className="text-xs text-muted-foreground">
-            {captionDraft.length}/180
+            {contextDraft.length}/180
           </span>
-          <Button onClick={onLock} disabled={!captionDraft.trim()}>
-            Lock in
+          <Button onClick={onLock} disabled={!contextDraft.trim()}>
+            Generate caption
           </Button>
         </div>
       </div>
@@ -939,6 +1136,138 @@ function PickRound({
   );
 }
 
+function CahRound({
+  prompt,
+  hand,
+  selected,
+  onSelect,
+  secondsLeft,
+  timerUrgent,
+  botsReady,
+  onLock,
+}: {
+  prompt: string;
+  hand: CrackdMemeCard[];
+  selected: CrackdMemeCard | null;
+  onSelect: (meme: CrackdMemeCard) => void;
+  secondsLeft: number;
+  timerUrgent: boolean;
+  botsReady: Record<string, boolean>;
+  onLock: () => void;
+}) {
+  const progress = (secondsLeft / ROUND_SECONDS) * 100;
+  return (
+    <motion.section
+      key="cah"
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0 }}
+      className="flex flex-col gap-6"
+    >
+      <div className="sticky top-0 z-20 border-b border-border bg-background/95 py-4 backdrop-blur">
+        <p className="mb-2 text-xs uppercase tracking-[0.18em] text-primary">
+          Crackd Against Humanity
+        </p>
+        <div className="flex items-start justify-between gap-4">
+          <motion.div
+            key={prompt}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="min-w-0 flex-1 border border-foreground bg-foreground
+                       text-background p-4"
+          >
+            <p className="text-[10px] uppercase tracking-[0.2em] opacity-70 mb-2">
+              Black card
+            </p>
+            <p
+              className="font-[family-name:var(--font-poppins)] text-xl
+                         sm:text-2xl font-bold leading-snug"
+            >
+              {prompt}
+            </p>
+          </motion.div>
+          <p
+            className={cn(
+              "w-14 shrink-0 text-right font-mono text-3xl tabular-nums",
+              timerUrgent ? "text-destructive" : "text-foreground"
+            )}
+          >
+            {secondsLeft}s
+          </p>
+        </div>
+        <div className="mt-3 h-2 overflow-hidden bg-muted">
+          <div
+            className={cn(
+              "h-full transition-[width] duration-200",
+              timerUrgent ? "bg-destructive" : "bg-primary"
+            )}
+            style={{ width: `${progress}%` }}
+          />
+        </div>
+        <p className="mt-3 text-sm text-muted-foreground">
+          Play a white card — real Crackd memes from past month / past year.
+        </p>
+      </div>
+
+      <BotStatusRow botsReady={botsReady} activityLabel="Picking a meme" />
+
+      <div className="grid grid-cols-1 gap-4 pb-16 sm:grid-cols-2">
+        {hand.map((meme) => {
+          const isSelected = selected?.captionId === meme.captionId;
+          return (
+            <button
+              key={meme.captionId}
+              type="button"
+              aria-pressed={isSelected}
+              onClick={() => onSelect(meme)}
+              className={cn(
+                "flex flex-col overflow-hidden border-2 bg-background text-left",
+                "transition-transform",
+                isSelected
+                  ? "border-primary scale-[1.01]"
+                  : "border-border hover:border-primary/60"
+              )}
+            >
+              <div className="border-b border-foreground/10 px-3 py-3 space-y-1">
+                <p className="text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                  White card · {meme.likeCount} likes
+                </p>
+                <p className="text-sm font-medium leading-snug line-clamp-3">
+                  {meme.content}
+                </p>
+              </div>
+              <div className="relative aspect-[4/3] bg-muted">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={meme.imageUrl}
+                  alt=""
+                  className="h-full w-full object-contain p-2"
+                />
+                <span
+                  className={cn(
+                    "absolute bottom-2 right-2 px-2 py-0.5 text-[11px] font-medium",
+                    isSelected
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-background/90 text-foreground"
+                  )}
+                >
+                  {isSelected ? "Played" : "Play"}
+                </span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="sticky bottom-3 z-20 flex justify-end">
+        <Button onClick={onLock} disabled={!selected} size="lg">
+          Play white card
+        </Button>
+      </div>
+    </motion.section>
+  );
+}
+
 function RoundHeader({
   label,
   secondsLeft,
@@ -969,7 +1298,13 @@ function RoundHeader({
   );
 }
 
-function BotStatusRow({ botsReady }: { botsReady: Record<string, boolean> }) {
+function BotStatusRow({
+  botsReady,
+  activityLabel = "Typing",
+}: {
+  botsReady: Record<string, boolean>;
+  activityLabel?: string;
+}) {
   return (
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
       {BOT_PLAYERS.map((bot) => (
@@ -986,7 +1321,7 @@ function BotStatusRow({ botsReady }: { botsReady: Record<string, boolean> }) {
           <div className="min-w-0">
             <div className="truncate font-medium">{bot.name}</div>
             <div className="text-muted-foreground">
-              {botsReady[bot.id] ? "Locked in" : "Typing…"}
+              {botsReady[bot.id] ? "Locked in" : `${activityLabel}…`}
             </div>
           </div>
         </div>
@@ -1051,12 +1386,16 @@ function ModeCard({
 function MemeCard({
   imageUrl,
   caption,
+  context,
+  promptLabel,
   player,
   highlight,
   showPromptLabel,
 }: {
   imageUrl: string;
   caption: string;
+  context?: string;
+  promptLabel?: string;
   player: PlayPlayer;
   highlight?: boolean;
   showPromptLabel?: boolean;
@@ -1068,6 +1407,15 @@ function MemeCard({
         highlight ? "border-primary" : "border-foreground/10"
       )}
     >
+      {promptLabel && !showPromptLabel ? (
+        <div className="border-b border-foreground bg-foreground px-4 py-3
+                        text-background">
+          <p className="text-[10px] uppercase tracking-[0.18em] opacity-70 mb-1">
+            Black card
+          </p>
+          <p className="text-sm font-medium leading-snug">{promptLabel}</p>
+        </div>
+      ) : null}
       <div
         className="relative w-full aspect-[4/3] bg-muted/30 flex items-center
                    justify-center"
@@ -1091,11 +1439,21 @@ function MemeCard({
             {!player.isBot ? " (you)" : ""}
           </span>
         </div>
+        {context ? (
+          <p className="text-xs text-muted-foreground text-center">
+            Context: {context}
+          </p>
+        ) : null}
         <p className="text-lg sm:text-xl font-medium leading-snug text-center">
           {showPromptLabel ? (
             <span className="block text-xs uppercase tracking-wide
                              text-muted-foreground mb-2">
               Prompt
+            </span>
+          ) : promptLabel ? (
+            <span className="block text-xs uppercase tracking-wide
+                             text-muted-foreground mb-2">
+              White card
             </span>
           ) : null}
           {caption || "(blank stare)"}
