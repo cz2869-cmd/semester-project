@@ -7,12 +7,13 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { motion, AnimatePresence } from "framer-motion";
 import {
   Bot,
   Dices,
   Heart,
+  ImageIcon,
   Loader2,
+  MessageSquareQuote,
   Sparkles,
   Timer,
   Users,
@@ -24,6 +25,7 @@ import { fetchCommonUseImagesAction } from "@/app/actions/images";
 import { fetchCrackdMemesAction } from "@/app/actions/play/fetch-crackd-memes-action";
 import { fetchPlayImageAction } from "@/app/actions/play/fetch-play-image-action";
 import { saveImageContextAction } from "@/app/actions/play/save-image-context-action";
+import { savePlayMemeRecordAction } from "@/app/actions/play/save-play-meme-record-action";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
@@ -61,8 +63,8 @@ const HUMAN_ID = "you";
 const MEMES_PER_ROUND = 24;
 
 type RoundKind = "caption" | "pick" | "cah";
-/** Lobby mode: mixed Vs Bots, or Crackd Against Humanity. */
-type GameMode = "mixed" | "cah";
+/** Lobby game the player chose — no more random mix. */
+type GameMode = "caption" | "pick" | "cah";
 type PlayPhase =
   | "lobby"
   | "loading"
@@ -91,7 +93,7 @@ type Props = { displayName: string };
 export function PlayPageClient({ displayName }: Props) {
   const { toast } = useToast();
   const [phase, setPhase] = useState<PlayPhase>("lobby");
-  const [gameMode, setGameMode] = useState<GameMode>("mixed");
+  const [gameMode, setGameMode] = useState<GameMode>("caption");
   const [roundKind, setRoundKind] = useState<RoundKind>("caption");
   const [image, setImage] = useState<PlayRoundImage | null>(null);
   const [prompt, setPrompt] = useState("");
@@ -159,6 +161,12 @@ export function PlayPageClient({ displayName }: Props) {
     [players]
   );
 
+  // Stable-length deps — HMR/changing dep array size crashes React and
+  // leaves Play without click handlers (blank / unresponsive lobby).
+  const activeRoundKey = `${phase}|${image?.id ?? ""}|${prompt}|${cahHand
+    .map((card) => card.captionId)
+    .join(",")}`;
+
   useEffect(() => {
     if (phase !== "caption" && phase !== "pick" && phase !== "cah") return;
 
@@ -191,7 +199,7 @@ export function PlayPageClient({ displayName }: Props) {
       window.clearTimeout(endTimer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, image?.id, prompt, cahHand.map((card) => card.captionId).join("|")]);
+  }, [activeRoundKey]);
 
   useEffect(() => {
     if (phase !== "reveal") return;
@@ -276,25 +284,38 @@ export function PlayPageClient({ displayName }: Props) {
     setPhase("pick");
   }
 
-  async function startBotMatch() {
-    setGameMode("mixed");
+  async function startCaptionMatch() {
+    setGameMode("caption");
+    setPhase("loading");
+    resetMatchState();
+    setRoundKind("caption");
+
+    try {
+      const nextImage = await fetchPlayImageAction();
+      const botContexts = generateBotContexts(BOT_PLAYERS.length);
+      botContextsRef.current = botContexts;
+      botCaptionsRef.current = generateBotCaptionsFromContexts(botContexts);
+      setImage(nextImage);
+      setPhase("caption");
+    } catch (error) {
+      console.error(error);
+      toast({
+        title: "Couldn’t start the round",
+        description:
+          error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
+      setPhase("lobby");
+    }
+  }
+
+  async function startPickMatch() {
+    setGameMode("pick");
     setPhase("loading");
     resetMatchState();
 
-    const kind: RoundKind = Math.random() < 0.5 ? "caption" : "pick";
-    setRoundKind(kind);
-
     try {
-      if (kind === "caption") {
-        const nextImage = await fetchPlayImageAction();
-        const botContexts = generateBotContexts(BOT_PLAYERS.length);
-        botContextsRef.current = botContexts;
-        botCaptionsRef.current = generateBotCaptionsFromContexts(botContexts);
-        setImage(nextImage);
-        setPhase("caption");
-      } else {
-        await beginPickRound(generateMemePrompt());
-      }
+      await beginPickRound(generateMemePrompt());
     } catch (error) {
       console.error(error);
       toast({
@@ -344,7 +365,29 @@ export function PlayPageClient({ displayName }: Props) {
       void startCrackdAgainstHumanity();
       return;
     }
-    void startBotMatch();
+    if (gameMode === "pick") {
+      void startPickMatch();
+      return;
+    }
+    void startCaptionMatch();
+  }
+
+  async function archiveHumanMeme(submission: Submission) {
+    if (!submission.imageId || submission.playerId !== HUMAN_ID) return;
+    if (!submission.caption.trim()) return;
+
+    const saved = await savePlayMemeRecordAction({
+      imageId: submission.imageId,
+      imageUrl: submission.imageUrl,
+      captionText: submission.caption,
+      contextText: roundKind === "caption" ? submission.context : null,
+      promptText:
+        roundKind === "pick" || roundKind === "cah" ? prompt : null,
+      gameMode: roundKind,
+    });
+    if (!saved.ok) {
+      console.warn("Could not archive play meme:", saved.message);
+    }
   }
 
   async function finishRound() {
@@ -482,6 +525,11 @@ export function PlayPageClient({ displayName }: Props) {
       built = judged;
     }
 
+    const humanSubmission = built.find((item) => item.playerId === HUMAN_ID);
+    if (humanSubmission) {
+      void archiveHumanMeme(humanSubmission);
+    }
+
     setSubmissions(built);
     setRevealOrder(shuffle(built));
     setRevealIndex(0);
@@ -585,15 +633,8 @@ export function PlayPageClient({ displayName }: Props) {
 
   return (
     <div className="w-full max-w-3xl mx-auto pb-16">
-      <AnimatePresence mode="wait">
-        {phase === "lobby" && (
-          <motion.section
-            key="lobby"
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            className="flex flex-col gap-8"
-          >
+      {phase === "lobby" && (
+          <section className="flex flex-col gap-8">
             <header className="text-center space-y-3 pt-4">
               <p className="text-sm uppercase tracking-[0.2em] text-primary">
                 Play
@@ -605,60 +646,78 @@ export function PlayPageClient({ displayName }: Props) {
                 Choose a game mode
               </h1>
               <p className="text-muted-foreground max-w-md mx-auto">
-                Mix caption battles, image matches, or play Crackd Against
-                Humanity with real Top-100 memes.
+                Pick the activity you want — scene captions, prompt matches, or
+                Crackd Against Humanity.
               </p>
             </header>
 
-            <div className="grid gap-4 sm:grid-cols-2">
-              <ModeCard
-                title="Party"
-                description="Play with other signed-up users in a live party."
-                icon={<Users className="w-7 h-7" />}
-                disabled
-                badge="Coming soon"
-              />
-              <ModeCard
-                title="Vs Bots"
-                description={
-                  "Face 4 bots. Half the time you set a scene " +
-                  "(campus, relationships, friendships, vibes) and AI captions it; " +
-                  "half the time you pick a blank image for a prompt."
-                }
-                icon={<Bot className="w-7 h-7" />}
-                onClick={startBotMatch}
-                cta="Start match"
-              />
-              <ModeCard
-                title="Crackd Against Humanity"
-                description={
-                  "Black card prompt like “How you feel after a final:” — then play " +
-                  "a white card from real Crackd memes (image + caption from past " +
-                  "month / past year). Face 4 bots."
-                }
-                icon={<Dices className="w-7 h-7" />}
-                onClick={startCrackdAgainstHumanity}
-                cta="Deal a prompt"
-              />
+            <div className="space-y-6">
+              <div className="space-y-3">
+                <h2 className="text-sm uppercase tracking-[0.18em] text-muted-foreground">
+                  Vs bots
+                </h2>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <ModeCard
+                    title="Set the Scene"
+                    description={
+                      "Describe a scene (campus, relationships, vibes). AI turns it " +
+                      "into a caption for the image. Face 4 bots."
+                    }
+                    icon={<MessageSquareQuote className="w-7 h-7" />}
+                    onClick={() => void startCaptionMatch()}
+                    cta="Start captioning"
+                  />
+                  <ModeCard
+                    title="Match the Prompt"
+                    description={
+                      "AI deals a caption-style prompt. Pick which blank image fits " +
+                      "best. Face 4 bots."
+                    }
+                    icon={<ImageIcon className="w-7 h-7" />}
+                    onClick={() => void startPickMatch()}
+                    cta="Start matching"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <h2 className="text-sm uppercase tracking-[0.18em] text-muted-foreground">
+                  Card games
+                </h2>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <ModeCard
+                    title="Crackd Against Humanity"
+                    description={
+                      "Black card prompt like “How you feel after a final:” — then play " +
+                      "a white card from real Crackd memes (image + caption from past " +
+                      "month / past year). Face 4 bots."
+                    }
+                    icon={<Dices className="w-7 h-7" />}
+                    onClick={() => void startCrackdAgainstHumanity()}
+                    cta="Deal a prompt"
+                  />
+                  <ModeCard
+                    title="Party"
+                    description="Play with other signed-up users in a live party."
+                    icon={<Users className="w-7 h-7" />}
+                    disabled
+                    badge="Coming soon"
+                  />
+                </div>
+              </div>
             </div>
-          </motion.section>
+          </section>
         )}
 
         {phase === "loading" && (
-          <motion.section
-            key="loading"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="flex flex-col items-center justify-center gap-4 py-24"
-          >
+          <section className="flex flex-col items-center justify-center gap-4 py-24">
             <Loader2 className="w-10 h-10 animate-spin text-primary" />
             <p className="text-muted-foreground">
               {humanLockedRef.current && roundKind === "caption"
                 ? "Turning your context into a caption…"
                 : "Dealing a fresh round…"}
             </p>
-          </motion.section>
+          </section>
         )}
 
         {phase === "caption" && image && (
@@ -700,13 +759,7 @@ export function PlayPageClient({ displayName }: Props) {
         )}
 
         {phase === "reveal" && currentReveal && currentPlayer && (
-          <motion.section
-            key={`reveal-${revealIndex}`}
-            initial={{ opacity: 0, x: 24 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: -24 }}
-            className="flex flex-col gap-6"
-          >
+          <section key={`reveal-${revealIndex}`} className="flex flex-col gap-6">
             <div
               className="flex items-center justify-between text-sm
                          text-muted-foreground"
@@ -771,13 +824,9 @@ export function PlayPageClient({ displayName }: Props) {
                     The judge is writing a roast…
                   </p>
                 ) : (
-                  <motion.p
-                    initial={{ opacity: 0, y: 8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className="text-sm leading-relaxed"
-                  >
+                  <p className="text-sm leading-relaxed">
                     {currentReveal.judgment.comment}
-                  </motion.p>
+                  </p>
                 )}
                 {currentReveal.judgment && !judging ? (
                   <div className="space-y-2">
@@ -852,16 +901,11 @@ export function PlayPageClient({ displayName }: Props) {
                   : "Next meme"}
               </Button>
             </div>
-          </motion.section>
+          </section>
         )}
 
         {phase === "results" && (
-          <motion.section
-            key="results"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="flex flex-col gap-8"
-          >
+          <section className="flex flex-col gap-8">
             <header className="text-center space-y-2">
               <h2
                 className="text-2xl sm:text-3xl font-bold
@@ -945,15 +989,16 @@ export function PlayPageClient({ displayName }: Props) {
               <Button onClick={playAgain}>
                 {gameMode === "cah"
                   ? "Play Crackd Against Humanity again"
-                  : "Play again vs bots"}
+                  : gameMode === "pick"
+                    ? "Match another prompt"
+                    : "Set another scene"}
               </Button>
               <Button variant="outline" onClick={() => setPhase("lobby")}>
                 Back to modes
               </Button>
             </div>
-          </motion.section>
+          </section>
         )}
-      </AnimatePresence>
     </div>
   );
 }
@@ -976,13 +1021,7 @@ function ContextRound({
   onLock: () => void;
 }) {
   return (
-    <motion.section
-      key="caption"
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0 }}
-      className="flex flex-col gap-6"
-    >
+    <section className="flex flex-col gap-6">
       <RoundHeader
         label="Set the scene"
         secondsLeft={secondsLeft}
@@ -1027,7 +1066,7 @@ function ContextRound({
           </Button>
         </div>
       </div>
-    </motion.section>
+    </section>
   );
 }
 
@@ -1052,24 +1091,15 @@ function PickRound({
 }) {
   const progress = (secondsLeft / ROUND_SECONDS) * 100;
   return (
-    <motion.section
-      key="pick"
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0 }}
-      className="flex flex-col gap-6"
-    >
+    <section className="flex flex-col gap-6">
       <div className="sticky top-0 z-20 border-b border-border bg-background/95 py-4 backdrop-blur">
         <div className="flex items-start justify-between gap-4">
-          <motion.p
-            key={prompt}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
+          <p
             className="min-w-0 flex-1 font-[family-name:var(--font-poppins)]
                        text-xl sm:text-2xl font-bold"
           >
             {prompt}
-          </motion.p>
+          </p>
           <p
             className={cn(
               "w-14 shrink-0 text-right font-mono text-3xl tabular-nums",
@@ -1132,7 +1162,7 @@ function PickRound({
           Lock it in
         </Button>
       </div>
-    </motion.section>
+    </section>
   );
 }
 
@@ -1157,22 +1187,13 @@ function CahRound({
 }) {
   const progress = (secondsLeft / ROUND_SECONDS) * 100;
   return (
-    <motion.section
-      key="cah"
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0 }}
-      className="flex flex-col gap-6"
-    >
+    <section className="flex flex-col gap-6">
       <div className="sticky top-0 z-20 border-b border-border bg-background/95 py-4 backdrop-blur">
         <p className="mb-2 text-xs uppercase tracking-[0.18em] text-primary">
           Crackd Against Humanity
         </p>
         <div className="flex items-start justify-between gap-4">
-          <motion.div
-            key={prompt}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
+          <div
             className="min-w-0 flex-1 border border-foreground bg-foreground
                        text-background p-4"
           >
@@ -1185,7 +1206,7 @@ function CahRound({
             >
               {prompt}
             </p>
-          </motion.div>
+          </div>
           <p
             className={cn(
               "w-14 shrink-0 text-right font-mono text-3xl tabular-nums",
@@ -1264,7 +1285,7 @@ function CahRound({
           Play white card
         </Button>
       </div>
-    </motion.section>
+    </section>
   );
 }
 

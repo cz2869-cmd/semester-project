@@ -1908,6 +1908,80 @@ export type Database = {
           },
         ]
       }
+      play_meme_records: {
+        Row: {
+          caption_text: string
+          context_text: string | null
+          created_by_user_id: string
+          created_datetime_utc: string
+          game_mode: string
+          id: string
+          image_id: string
+          image_url: string | null
+          modified_by_user_id: string
+          modified_datetime_utc: string
+          profile_id: string
+          prompt_text: string | null
+        }
+        Insert: {
+          caption_text: string
+          context_text?: string | null
+          created_by_user_id?: string
+          created_datetime_utc?: string
+          game_mode: string
+          id?: string
+          image_id: string
+          image_url?: string | null
+          modified_by_user_id?: string
+          modified_datetime_utc?: string
+          profile_id: string
+          prompt_text?: string | null
+        }
+        Update: {
+          caption_text?: string
+          context_text?: string | null
+          created_by_user_id?: string
+          created_datetime_utc?: string
+          game_mode?: string
+          id?: string
+          image_id?: string
+          image_url?: string | null
+          modified_by_user_id?: string
+          modified_datetime_utc?: string
+          profile_id?: string
+          prompt_text?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "play_meme_records_created_by_user_id_fkey"
+            columns: ["created_by_user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "play_meme_records_image_id_fkey"
+            columns: ["image_id"]
+            isOneToOne: false
+            referencedRelation: "images"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "play_meme_records_modified_by_user_id_fkey"
+            columns: ["modified_by_user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "play_meme_records_profile_id_fkey"
+            columns: ["profile_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       profile_dorm_mappings: {
         Row: {
           created_at: string | null

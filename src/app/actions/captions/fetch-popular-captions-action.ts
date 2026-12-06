@@ -4,6 +4,32 @@ import { createClient } from '@/utils/supabase/server'
 
 type Period = 'all' | 'year' | 'past30' | 'week'
 
+/**
+ * Course / restored DBs often freeze caption timestamps (e.g. Oct) while
+ * "today" keeps moving. Anchor week/month/year windows to the newest public
+ * liked caption so Past Week / Past Month stay populated.
+ */
+async function getPeriodAnchor(
+  supabase: Awaited<ReturnType<typeof createClient>>
+): Promise<Date> {
+  const { data } = await supabase
+    .from('captions')
+    .select('created_datetime_utc')
+    .eq('is_public', true)
+    .gt('like_count', 0)
+    .order('created_datetime_utc', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  const stamped = data?.created_datetime_utc
+    ? new Date(data.created_datetime_utc)
+    : null
+  if (stamped && !Number.isNaN(stamped.getTime())) {
+    return stamped
+  }
+  return new Date()
+}
+
 export const fetchPopularCaptionsAction = async (limit = 100, period: Period = 'all') => {
   const supabase = await createClient()
 
@@ -34,7 +60,7 @@ export const fetchPopularCaptionsAction = async (limit = 100, period: Period = '
     .limit(limit)
 
   if (period !== 'all') {
-    const now = new Date()
+    const now = await getPeriodAnchor(supabase)
     const since = new Date(now)
     if (period === 'year') {
       since.setFullYear(now.getFullYear() - 1)

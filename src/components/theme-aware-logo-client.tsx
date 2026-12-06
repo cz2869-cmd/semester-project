@@ -32,12 +32,7 @@ export function ThemeAwareLogoClient({ isAuthenticated }: ThemeAwareLogoClientPr
     };
   }, []);
 
-  if (!mounted) {
-    return null;
-  }
-
-  const logoVariant = isMobile ? "mark" : "logo";
-
+  const logoVariant = mounted && isMobile ? "mark" : "logo";
   const logoHref = "/";
 
   return (
@@ -46,12 +41,25 @@ export function ThemeAwareLogoClient({ isAuthenticated }: ThemeAwareLogoClientPr
         className="relative w-[50px] h-[50px] sm:w-[85px] sm:h-[90px] 
                     md:w-[105px] md:h-[105px] lg:w-[125px] lg:h-[125px]"
       >
-        <Link href={logoHref} className="block w-full h-full">
-          <BrandImage
-            variant={logoVariant}
-            alt={brandName}
-            className="w-full h-full"
-          />
+        <Link
+          href={logoHref}
+          className="block w-full h-full"
+          aria-label={`${brandName} home`}
+        >
+          {mounted ? (
+            <BrandImage
+              variant={logoVariant}
+              alt={brandName}
+              className="w-full h-full"
+            />
+          ) : (
+            <span
+              className="flex h-full w-full items-center justify-center
+                         text-sm font-semibold text-foreground"
+            >
+              {brandName}
+            </span>
+          )}
         </Link>
       </div>
       {/* "New" - Primary action, grouped with logo */}
