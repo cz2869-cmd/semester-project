@@ -1908,6 +1908,144 @@ export type Database = {
           },
         ]
       }
+      play_room_members: {
+        Row: {
+          display_name: string
+          joined_datetime_utc: string
+          room_id: string
+          user_id: string
+        }
+        Insert: {
+          display_name: string
+          joined_datetime_utc?: string
+          room_id: string
+          user_id: string
+        }
+        Update: {
+          display_name?: string
+          joined_datetime_utc?: string
+          room_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "play_room_members_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: false
+            referencedRelation: "play_rooms"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "play_room_members_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      play_room_picks: {
+        Row: {
+          image_id: string
+          image_url: string
+          locked_datetime_utc: string
+          room_id: string
+          user_id: string
+        }
+        Insert: {
+          image_id: string
+          image_url: string
+          locked_datetime_utc?: string
+          room_id: string
+          user_id: string
+        }
+        Update: {
+          image_id?: string
+          image_url?: string
+          locked_datetime_utc?: string
+          room_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "play_room_picks_image_id_fkey"
+            columns: ["image_id"]
+            isOneToOne: false
+            referencedRelation: "images"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "play_room_picks_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: false
+            referencedRelation: "play_rooms"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "play_room_picks_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      play_rooms: {
+        Row: {
+          code: string
+          created_datetime_utc: string
+          host_user_id: string
+          id: string
+          meme_ids: string[]
+          modified_datetime_utc: string
+          phase: string
+          prompt: string | null
+          reveal_deadline_at: string | null
+          reveal_index: number
+          reveal_order: Json | null
+          round_ends_at: string | null
+          submissions: Json | null
+        }
+        Insert: {
+          code: string
+          created_datetime_utc?: string
+          host_user_id: string
+          id?: string
+          meme_ids?: string[]
+          modified_datetime_utc?: string
+          phase?: string
+          prompt?: string | null
+          reveal_deadline_at?: string | null
+          reveal_index?: number
+          reveal_order?: Json | null
+          round_ends_at?: string | null
+          submissions?: Json | null
+        }
+        Update: {
+          code?: string
+          created_datetime_utc?: string
+          host_user_id?: string
+          id?: string
+          meme_ids?: string[]
+          modified_datetime_utc?: string
+          phase?: string
+          prompt?: string | null
+          reveal_deadline_at?: string | null
+          reveal_index?: number
+          reveal_order?: Json | null
+          round_ends_at?: string | null
+          submissions?: Json | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "play_rooms_host_user_id_fkey"
+            columns: ["host_user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       play_meme_records: {
         Row: {
           caption_text: string
@@ -3423,6 +3561,7 @@ export type Database = {
         Returns: boolean
       }
       cleanup_expired_invitations: { Args: never; Returns: undefined }
+      leave_play_room: { Args: { p_room_id: string }; Returns: undefined }
       get_daily_activity: {
         Args: { days_count?: number }
         Returns: {

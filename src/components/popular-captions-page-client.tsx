@@ -21,6 +21,11 @@ import { ChevronUp, ChevronDown } from "lucide-react";
 import { buildCaptionShareUrl } from "@/utils/site-url";
 import { BrandImage } from "@/components/brand-image";
 import {
+  HomeLandingHero,
+  HOME_HERO_SCROLL_PX,
+  MEMES_SECTION_ID,
+} from "@/components/home-landing-hero";
+import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
@@ -75,6 +80,7 @@ interface PopularCaptionsPageClientProps {
   pastMonthHref?: string;
   pastYearHref?: string;
   allTimeHref?: string;
+  showLandingHero?: boolean;
   initialCaptions?: PopularCaption[];
   initialUserVotes?: Record<string, 1 | -1 | null>;
   initialIsAuthenticated?: boolean;
@@ -93,6 +99,7 @@ export default function PopularCaptionsPageClient({
   pastMonthHref,
   pastYearHref,
   allTimeHref,
+  showLandingHero = false,
   initialCaptions = [],
   initialUserVotes = {},
   initialIsAuthenticated = false,
@@ -111,6 +118,7 @@ export default function PopularCaptionsPageClient({
   const [showLoginPrompt, setShowLoginPrompt] = useState(false);
   const [savedCaptions, setSavedCaptions] = useState<string[]>([]);
   const isFirstLoad = useRef(true);
+  const [showNewPostFab, setShowNewPostFab] = useState(!showLandingHero);
 
   const [filter, setFilter] = useState<PopularCaptionsFilter>(initialFilter);
   const filterHrefs: Partial<Record<PopularCaptionsFilter, string>> = {
@@ -119,6 +127,21 @@ export default function PopularCaptionsPageClient({
     year: pastYearHref,
     all: allTimeHref,
   };
+
+  useEffect(() => {
+    if (!showLandingHero) {
+      setShowNewPostFab(true);
+      return;
+    }
+
+    const updateFab = () => {
+      setShowNewPostFab(window.scrollY > HOME_HERO_SCROLL_PX);
+    };
+
+    updateFab();
+    window.addEventListener("scroll", updateFab, { passive: true });
+    return () => window.removeEventListener("scroll", updateFab);
+  }, [showLandingHero]);
 
   useEffect(() => {
     if (isFirstLoad.current) {
@@ -332,66 +355,75 @@ export default function PopularCaptionsPageClient({
   const visibleCaptions = popularCaptions.slice(0, visibleCount);
   const hasMore = visibleCount < popularCaptions.length;
 
-  if (isLoading) {
-    return (
-      <div className="container mx-auto px-4">
+  const filterBarSkeleton = (
+    <div
+      className="flex justify-center mb-8 relative"
+      style={{ height: "44px" }}
+    >
+      <div
+        className="relative flex justify-between w-full max-w-[470px]
+                    h-[36px] sm:h-[44px] bg-transparent rounded-3xl mx-auto
+                    border border-[#666363] overflow-hidden"
+      >
         <div
-          className="flex justify-center mb-8 relative"
-          style={{ height: "44px" }}
-        >
-          <div
-            className="relative flex justify-between w-full max-w-[470px] 
-                        h-[36px] sm:h-[44px] bg-transparent rounded-3xl mx-auto
-                        border border-[#666363] overflow-hidden"
-          >
-            <div
-              className={[
-                "absolute inset-y-0 left-0 w-1/4 rounded-[16px]",
-                "bg-gray-500/20 animate-skeleton",
-              ].join(" ")}
-            />
-            {/* Filter buttons skeleton */}
-            <div className="w-full flex relative z-10">
-              {filterOptions.map(({ label }) => (
-                <div key={label} className="w-1/4 flex items-center justify-center">
-                  <div className="h-4 w-16 bg-gray-400 rounded animate-skeleton" />
-                </div>
-              ))}
+          className={[
+            "absolute inset-y-0 left-0 w-1/4 rounded-[16px]",
+            "bg-gray-500/20 animate-skeleton",
+          ].join(" ")}
+        />
+        <div className="w-full flex relative z-10">
+          {filterOptions.map(({ label }) => (
+            <div key={label} className="w-1/4 flex items-center justify-center">
+              <div className="h-4 w-16 bg-gray-400 rounded animate-skeleton" />
             </div>
-            {[1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className="absolute top-0 bottom-0 w-[2px] bg-[#666363]"
-                style={{ left: `${i * 25}%` }}
-              />
-            ))}
-          </div>
+          ))}
         </div>
-        <CaptionGridSkeleton count={8} />
+        {[1, 2, 3].map((i) => (
+          <div
+            key={i}
+            className="absolute top-0 bottom-0 w-[2px] bg-[#666363]"
+            style={{ left: `${i * 25}%` }}
+          />
+        ))}
       </div>
-    );
-  }
+    </div>
+  );
 
   return (
-    <div className="container mx-auto px-1 py-1">
-      {/* Mobile-only Get Crackd Box */}
-      <div className="block sm:hidden w-full mb-8">
-        <div
-          className="bg-gray-50 dark:bg-neutral-800 rounded-2xl p-8 flex
-                      flex-col items-center justify-center"
-        >
-          <div className="relative w-24 h-24 mb-4">
-            <BrandImage variant="mark" alt="Crackd Logo" className="w-full h-full" />
-          </div>
-          <h2
-            className="text-gray-900 dark:text-white text-4xl font-bold
-                        tracking-tight scale-y-150"
-          >
-            GET CRACKD
-          </h2>
-        </div>
-      </div>
+    <div className="container mx-auto px-1 py-1 w-full">
+      {showLandingHero && <HomeLandingHero />}
 
+      {/* Mobile promo — top-100 routes only; home uses landing hero */}
+      {!showLandingHero && (
+        <div className="block sm:hidden w-full mb-8">
+          <div
+            className="bg-gray-50 dark:bg-neutral-800 rounded-2xl p-8 flex
+                        flex-col items-center justify-center"
+          >
+            <div className="relative w-24 h-24 mb-4">
+              <BrandImage variant="mark" alt="Crackd Logo" className="w-full h-full" />
+            </div>
+            <h2
+              className="text-gray-900 dark:text-white text-4xl font-bold
+                          tracking-tight scale-y-150"
+            >
+              GET CRACKD
+            </h2>
+          </div>
+        </div>
+      )}
+
+      <section
+        id={showLandingHero ? MEMES_SECTION_ID : undefined}
+        className={showLandingHero ? "scroll-mt-28 pt-2 sm:pt-4" : undefined}
+      >
+      {isLoading ? (
+        <>
+          {filterBarSkeleton}
+          <CaptionGridSkeleton count={8} />
+        </>
+      ) : (
+        <>
       <div className="flex justify-center mb-8 relative" style={{ height: "44px" }}>
         <div
           className="relative flex justify-between w-full max-w-[470px] h-[36px] sm:h-[44px] 
@@ -673,6 +705,9 @@ export default function PopularCaptionsPageClient({
                 </button>
               </div>
             )}
+        </>
+      )}
+      </section>
 
       {/* Modal */}
       {selectedIndex !== null && popularCaptions.length > 0 && (
@@ -691,18 +726,19 @@ export default function PopularCaptionsPageClient({
         />
       )}
       
-      {/* New Post button */}
-      <div className="fixed bottom-16 left-1/2 -translate-x-1/2 z-40">
-        <a
-          href="/new"
-          className="flex items-center justify-center w-48 h-12 rounded-full
-                    bg-primary text-primary-foreground font-bold text-lg shadow-lg
-                    hover:bg-primary/90 transition-colors duration-200
-                    select-none"
-        >
-          New Post
-        </a>
-      </div>
+      {showNewPostFab && (
+        <div className="fixed bottom-16 left-1/2 -translate-x-1/2 z-40">
+          <a
+            href="/new"
+            className="flex items-center justify-center w-48 h-12 rounded-full
+                      bg-primary text-primary-foreground font-bold text-lg shadow-lg
+                      hover:bg-primary/90 transition-colors duration-200
+                      select-none"
+          >
+            New Post
+          </a>
+        </div>
+      )}
       {/* Login Prompt Modal */}
       <LoginPromptModal
         open={showLoginPrompt}

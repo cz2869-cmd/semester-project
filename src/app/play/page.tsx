@@ -9,8 +9,11 @@ export default async function PlayPage() {
   } = await supabase.auth.getUser();
 
   let displayName = "You";
+  const isSignedIn = Boolean(
+    user && !user.is_anonymous && user.app_metadata?.provider !== "anonymous"
+  );
 
-  if (user && user.app_metadata?.provider !== "anonymous") {
+  if (isSignedIn && user) {
     const { data: profile } = await supabase
       .from("profiles")
       .select("id, first_name, last_name")
@@ -23,5 +26,11 @@ export default async function PlayPage() {
       "You";
   }
 
-  return <PlayPageClient displayName={displayName} />;
+  return (
+    <PlayPageClient
+      displayName={displayName}
+      userId={isSignedIn && user ? user.id : null}
+      isSignedIn={isSignedIn}
+    />
+  );
 }

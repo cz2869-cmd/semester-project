@@ -20,6 +20,8 @@ interface PopularCaptionsPageProps {
   pastMonthHref?: string;
   pastYearHref?: string;
   allTimeHref?: string;
+  /** Landing hero + in-page filters (home only). */
+  showLandingHero?: boolean;
 }
 
 export default async function PopularCaptionsPage({
@@ -28,6 +30,7 @@ export default async function PopularCaptionsPage({
   pastMonthHref,
   pastYearHref,
   allTimeHref,
+  showLandingHero = false,
 }: PopularCaptionsPageProps) {
   const captions = (await fetchPopularCaptionsAction(
     100,
@@ -49,6 +52,7 @@ export default async function PopularCaptionsPage({
       pastMonthHref={pastMonthHref}
       pastYearHref={pastYearHref}
       allTimeHref={allTimeHref}
+      showLandingHero={showLandingHero}
       initialCaptions={captions}
       initialUserVotes={initialUserVotes}
       initialIsAuthenticated={isAuthenticated}

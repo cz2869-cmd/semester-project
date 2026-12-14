@@ -106,6 +106,8 @@
     background-repeat: no-repeat;
     background-position: center;
     background-size: contain;
+    /* WebKit: sized box for background SVG logos (hero, header). */
+    min-height: 0;
   }
 
   html:not(.dark) .brand-image[data-brand-variant="logo"] {
