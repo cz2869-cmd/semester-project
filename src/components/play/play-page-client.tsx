@@ -859,8 +859,8 @@ export function PlayPageClient({
 
         {phase === "reveal" && currentReveal && currentPlayer && (
           <section
-            className="flex h-[calc(100dvh-8.5rem)] max-h-[calc(100dvh-8.5rem)]
-                       flex-col gap-1.5 max-w-sm mx-auto w-full overflow-hidden"
+            className="flex max-h-[calc(100dvh-8.5rem)] min-h-0
+                       flex-col gap-1.5 max-w-sm mx-auto w-full overflow-y-auto"
           >
             <div
               className="flex shrink-0 items-center justify-between text-xs
@@ -905,13 +905,9 @@ export function PlayPageClient({
             />
 
             {currentPlayer.id === HUMAN_ID ? (
-              <div
-                className="shrink-0 h-[5.25rem] overflow-hidden flex flex-col
-                           justify-center"
-              >
+              <div className="shrink-0">
                 <div
-                  className="border border-primary/40 bg-primary/5 p-2 space-y-1.5
-                             h-full overflow-hidden"
+                  className="border border-primary/40 bg-primary/5 p-2.5 space-y-2"
                 >
                   <div
                     className="flex items-center gap-1.5 text-primary text-xs
@@ -925,18 +921,18 @@ export function PlayPageClient({
                       The judge is writing a roast…
                     </p>
                   ) : (
-                    <p className="text-xs leading-snug line-clamp-2">
+                    <p className="text-xs leading-snug line-clamp-3">
                       {currentReveal.judgment.comment}
                     </p>
                   )}
                   {currentReveal.judgment && !judging ? (
-                    <div className="flex flex-wrap gap-1">
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
                       {ROAST_REACTIONS.map((option) => (
                         <Button
                           key={option.id}
                           type="button"
                           size="sm"
-                          className="h-7 px-2 text-xs"
+                          className="h-8 px-2.5 text-xs"
                           variant={
                             roastReaction === option.id
                               ? "default"
